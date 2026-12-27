@@ -2,6 +2,7 @@ package buffer
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 )
 
@@ -480,5 +481,26 @@ func TestUndoRedoCursor(t *testing.T) {
 				t.Fatalf("redo: content %q, want %q", got, changed)
 			}
 		})
+	}
+}
+
+func TestRemoveMarkers(t *testing.T) {
+	pt := NewPieceTable([]byte("hello,world"))
+	var markers []*Marker
+	for i := range 6 {
+		m, err := pt.CreateMarker(i, BiasForward)
+		if err != nil {
+			t.Fatal(err)
+		}
+		markers = append(markers, m)
+	}
+
+	pt.RemoveMarker()
+	if len(pt.markers) != 6 {
+		t.Fatalf("removing no markers left %d, want 6", len(pt.markers))
+	}
+	pt.RemoveMarker(markers[0], markers[3], markers[4], nil)
+	if want := []*Marker{markers[1], markers[2], markers[5]}; !slices.Equal(pt.markers, want) {
+		t.Fatalf("got markers %v, want %v", pt.markers, want)
 	}
 }

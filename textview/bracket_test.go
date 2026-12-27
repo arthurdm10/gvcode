@@ -110,3 +110,27 @@ func TestNearestMatchingBrackets(t *testing.T) {
 		})
 	}
 }
+
+func TestMatchingBracketsWithin(t *testing.T) {
+	view := NewTextView()
+	view.SetText("{ab{cd}ef}")
+	view.Layout(layout.Context{}, text.NewShaper())
+	for _, tc := range []struct {
+		caret, limit int
+		want         [2]int
+	}{
+		{5, 10, [2]int{3, 6}},
+		{5, 2, [2]int{3, 6}},
+		{5, 1, [2]int{3, -1}},
+		{8, 8, [2]int{0, 9}},
+		{8, 6, [2]int{-1, 6}}, // no pair: both must be found
+		{0, 9, [2]int{0, 9}},
+		{0, 8, [2]int{0, -1}},
+	} {
+		view.SetCaret(tc.caret, tc.caret)
+		left, right := view.matchingBracketsWithin(tc.limit)
+		if got := [2]int{left, right}; got != tc.want {
+			t.Errorf("caret %d, limit %d: got %v, want %v", tc.caret, tc.limit, got, tc.want)
+		}
+	}
+}
