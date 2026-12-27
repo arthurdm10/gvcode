@@ -184,6 +184,12 @@ func (bq *bracketsQuotes) GetClosingQuote(r rune) (rune, bool) {
 
 // NearestMatchingBrackets finds the nearest matching brackets of the caret.
 func (e *TextView) NearestMatchingBrackets() (left int, right int) {
+	return e.matchingBracketsWithin(e.Len())
+}
+
+// matchingBracketsWithin is NearestMatchingBrackets for brackets that are at most
+// limit runes away from the caret.
+func (e *TextView) matchingBracketsWithin(limit int) (left int, right int) {
 	left, right = -1, -1
 	start, end := e.Selection()
 	if start != end {
@@ -227,11 +233,12 @@ func (e *TextView) NearestMatchingBrackets() (left int, right int) {
 	}
 
 	offset := start
+	first, last := max(start-limit, 0), min(start+limit, e.Len())
 
 	// find the left half.
 	if left < 0 {
 		for {
-			offset = max(offset-1, 0)
+			offset = max(offset-1, first)
 			next, err := e.src.ReadRuneAt(offset)
 			if err != nil {
 				break
@@ -261,7 +268,7 @@ func (e *TextView) NearestMatchingBrackets() (left int, right int) {
 				stack.push(next, offset)
 			}
 
-			if offset <= 0 {
+			if offset <= first {
 				break
 			}
 		}
@@ -270,7 +277,7 @@ func (e *TextView) NearestMatchingBrackets() (left int, right int) {
 	// find the right half.
 	if right < 0 {
 		for {
-			offset = min(offset+1, e.Len())
+			offset = min(offset+1, last)
 			next, err := e.src.ReadRuneAt(offset)
 			if err != nil {
 				break
@@ -310,7 +317,7 @@ func (e *TextView) NearestMatchingBrackets() (left int, right int) {
 				}
 			}
 
-			if offset >= e.Len() {
+			if offset >= last {
 				break
 			}
 

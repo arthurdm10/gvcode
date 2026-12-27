@@ -152,8 +152,14 @@ func (e *TextView) PaintOverlay(gtx layout.Context, offset image.Point, overlay 
 	call.Add(gtx.Ops)
 }
 
+// maxBracketDistance is how many runes from the caret HighlightMatchingBrackets
+// looks for brackets. It runs on every frame, so it must not read a whole large
+// text that has none. This is more than fits on most screens.
+const maxBracketDistance = 5000
+
+// HighlightMatchingBrackets marks the nearest matching brackets around the caret.
 func (e *TextView) HighlightMatchingBrackets(gtx layout.Context, material op.CallOp) {
-	left, right := e.NearestMatchingBrackets()
+	left, right := e.matchingBracketsWithin(maxBracketDistance)
 	if left < 0 || right < 0 {
 		// no matching found
 		return
