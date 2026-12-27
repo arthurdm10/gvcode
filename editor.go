@@ -176,6 +176,9 @@ func (e *Editor) Layout(gtx layout.Context, lt *text.Shaper) layout.Dimensions {
 		}
 	}
 
+	// An edit, a search or a jump may have put the caret inside a fold.
+	e.text.RevealCaret()
+
 	// Adjust scrolling for new viewport and layout.
 	e.text.ScrollRel(0, 0)
 

@@ -250,11 +250,13 @@ func (e *Editor) buildBuiltinCommands() {
 
 			if moveByWord {
 				e.text.MoveWords(-1*direction, selAct)
+				e.text.SkipFold(-1*direction, selAct)
 			} else {
 				if selAct == textview.SelectionClear {
 					e.text.ClearSelection()
 				}
 				e.text.MoveCaret(-1*direction, -1*direction*int(selAct))
+				e.text.SkipFold(-1*direction, selAct)
 			}
 			return nil
 		})
@@ -293,11 +295,13 @@ func (e *Editor) buildBuiltinCommands() {
 
 			if moveByWord {
 				e.text.MoveWords(1*direction, selAct)
+				e.text.SkipFold(1*direction, selAct)
 			} else {
 				if selAct == textview.SelectionClear {
 					e.text.ClearSelection()
 				}
 				e.text.MoveCaret(1*direction, int(selAct)*direction)
+				e.text.SkipFold(1*direction, selAct)
 			}
 			return nil
 		})

@@ -29,8 +29,8 @@ func (e *Editor) buildGutterContext(gtx layout.Context, shaper *text.Shaper) gut
 	// Convert internal Paragraphs to gutter.Paragraph slice
 	paragraphs := make([]gutter.Paragraph, 0, len(textLayout.Paragraphs))
 	for i, p := range textLayout.Paragraphs {
-		// Skip paragraphs outside the viewport
-		if p.EndY < viewport.Min.Y {
+		// Skip folded paragraphs and those outside the viewport
+		if p.Hidden || p.EndY < viewport.Min.Y {
 			continue
 		}
 		if p.StartY > viewport.Max.Y {
