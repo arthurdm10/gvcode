@@ -847,10 +847,18 @@ func (pt *PieceTable) syncMarkerOffset(marker *Marker) {
 	}
 }
 
-func (pt *PieceTable) RemoveMarker(m *Marker) {
+func (pt *PieceTable) RemoveMarker(markers ...*Marker) {
+	if len(markers) == 0 {
+		return
+	}
+	remove := make(map[*Marker]bool, len(markers))
+	for _, m := range markers {
+		remove[m] = true
+	}
+
 	pt.mu.Lock()
 	defer pt.mu.Unlock()
-	pt.markers = slices.DeleteFunc(pt.markers, func(e *Marker) bool { return e == m })
+	pt.markers = slices.DeleteFunc(pt.markers, func(e *Marker) bool { return remove[e] })
 }
 
 // inspect prints the internal of the piece table. For debug purpose only.

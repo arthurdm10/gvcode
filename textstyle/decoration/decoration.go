@@ -84,16 +84,6 @@ func (d *Decoration) Range() (start, end *buffer.Marker) {
 	return d.startMarker, d.endMarker
 }
 
-// clear removes markers from the text source.
-func (d *Decoration) clear(src buffer.TextSource) {
-	if d.startMarker != nil {
-		src.RemoveMarker(d.startMarker)
-	}
-	if d.endMarker != nil {
-		src.RemoveMarker(d.endMarker)
-	}
-}
-
 // func (d *Decoration) CheckValid() error {
 // 	if d.Source == nil {
 // 		return errors.New("missing source")
@@ -218,6 +208,9 @@ func (d *DecorationTree) queryTreeRange(start, end int) []Decoration {
 }
 
 func (d *DecorationTree) RemoveBySource(source string) error {
+	var markers []*buffer.Marker
+	defer func() { d.src.RemoveMarker(markers...) }()
+
 	all := d.getAllNodes()
 	for _, deco := range all {
 		if deco.Source == source {
@@ -238,13 +231,13 @@ func (d *DecorationTree) RemoveBySource(source string) error {
 				d.tree.Insert(deco.Start, deco.End, nodeValues...)
 			}
 
-			deco.clear(d.src)
+			markers = append(markers, deco.startMarker, deco.endMarker)
 		}
 	}
 
 	d.emptyDecos = slices.DeleteFunc(d.emptyDecos, func(deco Decoration) bool {
 		if deco.Source == source {
-			deco.clear(d.src)
+			markers = append(markers, deco.startMarker, deco.endMarker)
 			return true
 		}
 		return false
@@ -254,17 +247,20 @@ func (d *DecorationTree) RemoveBySource(source string) error {
 }
 
 func (d *DecorationTree) RemoveAll() error {
+	var markers []*buffer.Marker
+	defer func() { d.src.RemoveMarker(markers...) }()
+
 	all := d.getAllNodes()
 	for _, deco := range all {
 		err := d.tree.Delete(deco.Start, deco.End)
 		if err != nil {
 			return err
 		}
-		deco.clear(d.src)
+		markers = append(markers, deco.startMarker, deco.endMarker)
 	}
 
 	for _, deco := range d.emptyDecos {
-		deco.clear(d.src)
+		markers = append(markers, deco.startMarker, deco.endMarker)
 	}
 	d.emptyDecos = d.emptyDecos[:0]
 

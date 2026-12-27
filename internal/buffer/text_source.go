@@ -35,8 +35,9 @@ type TextSource interface {
 	// controlls how the markers move when the insertion/deletion happens at the boundary location
 	// of the marker.
 	CreateMarker(runeOff int, bais MarkerBias) (*Marker, error)
-	// RemoveMarker removes a marker from the text source.
-	RemoveMarker(m *Marker)
+	// RemoveMarker removes markers from the text source. It takes one pass over all
+	// markers however many it removes, so pass the ones to remove together.
+	RemoveMarker(markers ...*Marker)
 
 	// Undo the last insert, erase, or replace, or a group of operations.
 	// It returns all the cursor positions after undo.
