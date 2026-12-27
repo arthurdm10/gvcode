@@ -39,6 +39,9 @@ type TextLayout struct {
 	paragraphBuf []byte
 	tabWidth     int
 	wrapLine     bool
+	folds        []FoldRange
+	// foldsChanged is set until the next Layout applies new folds.
+	foldsChanged bool
 
 	// Positions contain all possible caret positions, sorted by rune index.
 	Positions []CombinedPos
@@ -111,6 +114,7 @@ func (tl *TextLayout) readParagraph() ([]byte, error) {
 }
 
 func (tl *TextLayout) Layout(shaper *text.Shaper, params *text.Parameters, tabWidth int, wrapLine bool) layout.Dimensions {
+	oldParas := tl.paragraphs
 	cacheValid := tl.shaper == shaper && tl.params == *params && tl.tabWidth == tabWidth && tl.wrapLine == wrapLine
 	if !cacheValid {
 		clear(tl.glyphCache)
@@ -168,6 +172,15 @@ func (tl *TextLayout) Layout(shaper *text.Shaper, params *text.Parameters, tabWi
 				cleanLines = len(tl.nextParas[0].lines)
 			}
 		}
+		refold := tl.followEdit(oldParas, tl.nextParas) || tl.foldsChanged
+		if refold {
+			// Lines above the first edit appear or disappear too.
+			cleanParagraphs, cleanLines = 0, 0
+		}
+		if refold || len(tl.folds) > 0 {
+			tl.hideFolded()
+		}
+		tl.foldsChanged = false
 		tl.calculateXOffsets(cleanLines)
 		tl.calculateYOffsets(cleanLines)
 
@@ -181,6 +194,9 @@ func (tl *TextLayout) Layout(shaper *text.Shaper, params *text.Parameters, tabWi
 		}
 
 		for _, line := range tl.Lines {
+			if line.Hidden {
+				continue
+			}
 			tl.updateBounds(line)
 		}
 
@@ -297,10 +313,13 @@ func (tl *TextLayout) calculateYOffsets(startLine int) {
 		// Keep the first baseline far enough from the top to avoid clipping.
 		currentY = tl.Lines[0].Ascent.Ceil()
 	} else {
-		currentY = tl.Lines[startLine-1].YOff + lineHeight.Round()
+		currentY = tl.Lines[startLine-1].YOff
+		if !tl.Lines[startLine].Hidden {
+			currentY += lineHeight.Round()
+		}
 	}
 	for i := startLine; i < len(tl.Lines); i++ {
-		if i > startLine {
+		if i > startLine && !tl.Lines[i].Hidden {
 			currentY += lineHeight.Round()
 		}
 		tl.Lines[i].adjustYOff(currentY)
@@ -561,7 +580,18 @@ func (tl *TextLayout) ClosestToXY(x fixed.Int26_6, y int) CombinedPos {
 	// short. Return either the last position or (if there are no
 	// positions) the zero position.
 	if i == len(tl.Positions) {
-		return tl.Positions[i-1]
+		last := tl.Positions[i-1]
+		if tl.LineHidden(last.LineCol.Line) {
+			return tl.ClosestToLineCol(ScreenPos{Line: tl.VisibleLine(last.LineCol.Line, -1), Col: math.MaxInt})
+		}
+		return last
+	}
+	if line := tl.Positions[i].LineCol.Line; tl.LineHidden(line) {
+		// A folded line shares its Y with the header above it.
+		header := tl.VisibleLine(line, -1)
+		i = sort.Search(len(tl.Positions), func(i int) bool {
+			return tl.Positions[i].LineCol.Line >= header
+		})
 	}
 	first := tl.Positions[i]
 	// Find the best X coordinate.
@@ -603,6 +633,9 @@ func (tl *TextLayout) Locate(viewport image.Rectangle, startRune, endRune int, r
 	for lineIdx := caretStart.LineCol.Line; lineIdx < len(tl.Lines); lineIdx++ {
 		if lineIdx > caretEnd.LineCol.Line {
 			break
+		}
+		if tl.LineHidden(lineIdx) {
+			continue
 		}
 		pos := tl.ClosestToLineCol(ScreenPos{Line: lineIdx})
 		if int(pos.Y)+pos.Descent.Ceil() < viewport.Min.Y {

@@ -190,7 +190,7 @@ func (e *TextView) closestToXYGraphemes(x fixed.Int26_6, y int) lt.CombinedPos {
 	firstDist := absFixed(first.X - x)
 	second := e.closestToRune(secondOption)
 	secondDist := absFixed(second.X - x)
-	if firstDist > secondDist {
+	if firstDist > secondDist && !e.layouter.LineHidden(second.LineCol.Line) {
 		return second
 	} else {
 		return first
@@ -203,7 +203,7 @@ func (e *TextView) MoveLines(distance int, selAct SelectionAction) {
 	caretStart := e.closestToRune(e.caret.start)
 	x := caretStart.X + e.caret.xoff
 	// Seek to line.
-	pos := e.closestToLineCol(caretStart.LineCol.Line+distance, 0)
+	pos := e.closestToLineCol(e.lineAway(caretStart.LineCol.Line, distance), 0)
 	pos = e.closestToXYGraphemes(x, pos.Y)
 	e.caret.start = pos.Runes
 	e.caret.xoff = x - pos.X
@@ -432,6 +432,7 @@ func (e *TextView) invalidate() {
 func (e *TextView) SetText(s string) int {
 	e.src.SetText([]byte(s))
 	sc := e.src.Len()
+	e.layouter.SetFolds(nil)
 
 	// e.SetCaret(0, 0)
 	e.invalidate()

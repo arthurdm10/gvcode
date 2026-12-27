@@ -21,6 +21,9 @@ type Line struct {
 	Runes int
 	// runeOff tracks the rune offset of the first rune of the line in the document.
 	RuneOff int
+	// Hidden is set for a line inside a fold. It takes no height: its YOff is
+	// that of the last visible line above it.
+	Hidden bool
 }
 
 func (li Line) String() string {
@@ -174,6 +177,8 @@ type Paragraph struct {
 	Runes int
 	// RuneOff tracks the rune offset of the first rune of the paragraph in the document.
 	RuneOff int
+	// Hidden is set for a paragraph inside a fold.
+	Hidden bool
 }
 
 // Add add a visual line to the paragraph, returning a boolean value indicating
@@ -192,6 +197,7 @@ func (p *Paragraph) Add(li Line) bool {
 		p.RuneOff = li.RuneOff
 		p.Ascent = start.Ascent
 		p.Descent = start.Descent
+		p.Hidden = li.Hidden
 	} else {
 		p.EndX = lastGlyph.X
 		p.EndY = int(lastGlyph.Y)
