@@ -182,6 +182,14 @@ func (e *Editor) Layout(gtx layout.Context, lt *text.Shaper) layout.Dimensions {
 		}
 	}
 
+	// Scrolling and the gutter, which is laid out before the text beside it, need
+	// the size and the lines of this frame. Only when the width of the
+	// gutter changes is the text laid out again below.
+	textGtx := gtx
+	textGtx.Constraints.Max.X = max(0, gtx.Constraints.Max.X-e.gutterWidth)
+	textGtx.Constraints.Min.X = textGtx.Constraints.Max.X
+	e.text.Layout(textGtx, lt)
+
 	// An edit, a search or a jump may have put the caret inside a fold.
 	e.text.RevealCaret()
 
