@@ -64,6 +64,30 @@ func TestRemoveDecorationBySource(t *testing.T) {
 	}
 }
 
+// Removing most decorations builds the tree again, which must keep the others and
+// what moves them.
+func TestRemoveMostDecorationsKeepsTheRest(t *testing.T) {
+	src := buffer.NewTextSource()
+	src.SetText([]byte("0123456789"))
+	d := NewDecorationTree(src)
+	d.Insert(
+		Decoration{Source: "word", Start: 0, End: 2},
+		Decoration{Source: "word", Start: 4, End: 6},
+		Decoration{Source: "error", Start: 4, End: 6},
+		Decoration{Source: "word", Start: 7, End: 9},
+	)
+
+	if err := d.RemoveBySource("word"); err != nil {
+		t.Fatal(err)
+	}
+	src.Replace(0, 0, "ab")
+	d.Refresh()
+	got := d.QueryRange(0, 12)
+	if len(got) != 1 || got[0].Source != "error" || got[0].Start != 6 || got[0].End != 8 {
+		t.Fatalf("decorations = %+v, want the error at 6-8", got)
+	}
+}
+
 func TestQueryRangeDecorationExtendsBeyondQuery(t *testing.T) {
 	d := NewDecorationTree(buffer.NewTextSource())
 

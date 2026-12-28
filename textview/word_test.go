@@ -125,6 +125,12 @@ func TestFindAllTextOccurrences(t *testing.T) {
 			end:   3, // "aaa"
 			expected: [][2]int{{0, 3}, {3, 6}},
 		},
+		{
+			doc:   "é→ab é→ab",
+			start: 2,
+			end:   4, // "ab", after characters of several bytes
+			expected: [][2]int{{2, 4}, {7, 9}},
+		},
 	}
 
 	for i, tc := range testcases {
@@ -201,6 +207,13 @@ func TestFindAllWordOccurrences(t *testing.T) {
 			end:   7, // "hello"
 			bySpace: true,
 			expected: [][2]int{{2, 7}, {16, 21}},
+		},
+		{
+			doc:   "ab xxxab abx é ab",
+			start: 0,
+			end:   2, // "ab", which is also part of longer words
+			bySpace: false,
+			expected: [][2]int{{0, 2}, {15, 17}},
 		},
 	}
 

@@ -212,6 +212,28 @@ func (d *DecorationTree) RemoveBySource(source string) error {
 	defer func() { d.src.RemoveMarker(markers...) }()
 
 	all := d.getAllNodes()
+	removed := 0
+	for i := range all {
+		if all[i].Source == source {
+			removed++
+		}
+	}
+	if removed > len(all)/2 {
+		// Deleting most of the tree one by one takes longer than building it again
+		// from what is left.
+		kept := all[:0]
+		for _, deco := range all {
+			if deco.Source == source {
+				markers = append(markers, deco.startMarker, deco.endMarker)
+			} else {
+				kept = append(kept, deco)
+			}
+		}
+		if err := d.rebuild(kept); err != nil {
+			return err
+		}
+		all = nil
+	}
 	for _, deco := range all {
 		if deco.Source == source {
 			// Find all values at this exact key position (not overlapping)
@@ -323,18 +345,21 @@ func (d *DecorationTree) Refresh() {
 	}
 
 	if invalid {
-		d.tree = interval.NewMultiValueSearchTree[Decoration](func(a, b int) int {
-			return cmp.Compare(a, b)
-		})
-
-		// do not re-create the marker, so we just insert into the tree.
-		for idx := range all {
-			if err := d.tree.Insert(all[idx].Start, all[idx].End, all[idx]); err != nil {
-				return
-			}
-		}
-
+		_ = d.rebuild(all)
 	}
+}
+
+// rebuild makes decos the content of the tree. It keeps their markers.
+func (d *DecorationTree) rebuild(decos []Decoration) error {
+	d.tree = interval.NewMultiValueSearchTree[Decoration](func(a, b int) int {
+		return cmp.Compare(a, b)
+	})
+	for _, deco := range decos {
+		if err := d.tree.Insert(deco.Start, deco.End, deco); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Split implements painter.LineSplitter

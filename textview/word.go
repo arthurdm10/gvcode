@@ -1,9 +1,13 @@
 package textview
 
 import (
+	"bytes"
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
+
+	"github.com/oligo/gvcode/internal/buffer"
 )
 
 const (
@@ -140,135 +144,60 @@ func (e *TextView) WordBoundariesAt(caret int, bySpace bool) (start, end int) {
 // FindAllWordOccurrences returns the start and end rune offsets of all occurrences of the word
 // spanning from start to end (exclusive). The bySpace parameter controls whether only spaces
 // are considered separators (true) or custom word separators are used (false).
-// This implementation scans the document once with O(n) complexity.
 func (e *TextView) FindAllWordOccurrences(start, end int, bySpace bool) [][2]int {
 	if start >= end {
 		return nil
 	}
-	wordLen := end - start
-	// Read the target word runes for comparison
-	targetWord := make([]rune, wordLen)
-	for i := 0; i < wordLen; i++ {
-		r, err := e.src.ReadRuneAt(start + i)
-		if err != nil {
-			// Should not happen if start/end are valid, but bail out
-			return nil
-		}
-		targetWord[i] = r
+	separator := e.IsWordSeperator
+	if bySpace {
+		separator = unicode.IsSpace
 	}
-
-	separator := func(r rune) bool {
-		if bySpace {
-			return unicode.IsSpace(r)
-		}
-		return e.IsWordSeperator(r)
-	}
-
-	var occurrences [][2]int
-	totalLen := e.src.Len()
-
-	// Helper to compare rune slices
-	runeSliceEqual := func(a, b []rune) bool {
-		if len(a) != len(b) {
-			return false
-		}
-		for i := range a {
-			if a[i] != b[i] {
-				return false
-			}
-		}
-		return true
-	}
-
-	i := 0
-	for i < totalLen {
-		// Skip separators
-		for i < totalLen && separator(e.peekRune(i)) {
-			i++
-		}
-		if i >= totalLen {
-			break
-		}
-
-		wordStart := i
-		// Collect runes for current word
-		wordBuf := make([]rune, 0, wordLen)
-		for i < totalLen && !separator(e.peekRune(i)) {
-			r, _ := e.src.ReadRuneAt(i)
-			wordBuf = append(wordBuf, r)
-			i++
-			// Early exit if word already longer than target
-			if len(wordBuf) > wordLen {
-				break
-			}
-		}
-
-		// Check if this word matches the target
-		if len(wordBuf) == wordLen && runeSliceEqual(wordBuf, targetWord) {
-			occurrences = append(occurrences, [2]int{wordStart, wordStart + wordLen})
-		}
-		// i is already positioned at separator or end, loop continues
-	}
-
-	return occurrences
+	return e.findAll(start, end, func(before, after []byte) bool {
+		prev, prevSize := utf8.DecodeLastRune(before)
+		next, nextSize := utf8.DecodeRune(after)
+		return (prevSize == 0 || separator(prev)) && (nextSize == 0 || separator(next))
+	})
 }
 
 // FindAllTextOccurrences returns the start and end rune offsets of all occurrences of the text
-// spanning from start to end (exclusive). This implementation scans the document once with O(n) complexity.
-// It matches exact rune sequences regardless of word boundaries.
+// spanning from start to end (exclusive). It matches exact rune sequences regardless of word
+// boundaries, and occurrences do not overlap.
 func (e *TextView) FindAllTextOccurrences(start, end int) [][2]int {
 	if start == end {
 		return nil
 	}
-	
 	if start > end {
 		start, end = end, start
 	}
-
-	textLen := end - start
-	// Read the target text runes for comparison
-	targetText := make([]rune, textLen)
-	for i := 0; i < textLen; i++ {
-		r, err := e.src.ReadRuneAt(start + i)
-		if err != nil {
-			// Should not happen if start/end are valid, but bail out
-			return nil
-		}
-		targetText[i] = r
-	}
-
-	var occurrences [][2]int
-	totalLen := e.src.Len()
-
-	i := 0
-	for i < totalLen {
-		// Look for potential match of first rune
-		r := e.peekRune(i)
-		if r == targetText[0] && i+textLen <= totalLen {
-			// Possible match, check remaining runes
-			match := true
-			for j := 1; j < textLen; j++ {
-				if e.peekRune(i+j) != targetText[j] {
-					match = false
-					break
-				}
-			}
-			if match {
-				occurrences = append(occurrences, [2]int{i, i + textLen})
-				i += textLen // skip over matched text (non-overlapping)
-				continue
-			}
-		}
-		i++
-	}
-
-	return occurrences
+	return e.findAll(start, end, func(_, _ []byte) bool { return true })
 }
 
-// peekRune safely reads a rune at offset, returning 0 on error.
-func (e *TextView) peekRune(offset int) rune {
-	r, _ := e.src.ReadRuneAt(offset)
-	return r
+// findAll returns the rune ranges of the places where the text between the runes
+// start and end occurs and accept agrees with what is before and after it. It
+// searches a copy of the text, as reading single runes from the source is slow.
+func (e *TextView) findAll(start, end int, accept func(before, after []byte) bool) [][2]int {
+	if start < 0 || end > e.src.Len() {
+		return nil
+	}
+	text := buffer.NewReader(e.src).ReadAll(nil)
+	target := text[e.src.RuneOffset(start):e.src.RuneOffset(end)]
+
+	var occurrences [][2]int
+	at, runes := 0, 0 // the same position in bytes and in runes
+	for {
+		i := bytes.Index(text[at:], target)
+		if i < 0 {
+			return occurrences
+		}
+		runes += utf8.RuneCount(text[at : at+i])
+		at += i
+		size, length := len(target), end-start
+		if accept(text[:at], text[at+size:]) {
+			occurrences = append(occurrences, [2]int{runes, runes + length})
+		}
+		at += size
+		runes += length
+	}
 }
 
 // ReadUntil reads in the specified direction from the current caret position until the

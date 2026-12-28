@@ -44,7 +44,10 @@ func (e *TextView) PaintText(gtx layout.Context, material op.CallOp) {
 
 	e.textPainter.SetViewport(viewport, e.scrollOff)
 	e.textPainter.SetLineHeight(e.lineHeight)
-	e.decorations.Refresh()
+	if e.decorationsMoved { // looking at all of them on every frame is slow
+		e.decorations.Refresh()
+		e.decorationsMoved = false
+	}
 	e.textPainter.Paint(gtx, e.shaper, e.layouter.Lines, material, e.syntaxStyles, e.decorations)
 }
 
