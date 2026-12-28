@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"gioui.org/io/system"
 	"gioui.org/text"
 	"github.com/oligo/gvcode/internal/buffer"
 )
@@ -50,6 +51,56 @@ func TestCachedLayoutMatchesFreshLayoutAfterEdit(t *testing.T) {
 	check()
 	params.MaxWidth = 40
 	check()
+}
+
+// An unwrapped line that starts at the left edge looks the same at any width.
+func TestNewWidthKeepsUnwrappedLayout(t *testing.T) {
+	src := "alpha\n\tmiddle שלום\nlast"
+	rtl := system.Locale{Language: "he", Direction: system.RTL}
+	for _, tc := range []struct {
+		name   string
+		params text.Parameters
+		wrap   bool
+		keeps  bool
+	}{
+		{name: "unwrapped", keeps: true},
+		{name: "wrapped", wrap: true},
+		{name: "middle", params: text.Parameters{Alignment: text.Middle}},
+		{name: "end", params: text.Parameters{Alignment: text.End}},
+		{name: "right to left", params: text.Parameters{Locale: rtl}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			shaper := text.NewShaper()
+			params := tc.params
+			params.PxPerEm, params.MaxWidth = 14, 400
+			cached := NewTextLayout(buffer.NewPieceTable([]byte(src)))
+			cached.Layout(shaper, &params, 4, tc.wrap)
+			glyph := cached.Lines[0].Glyphs[0]
+
+			for _, width := range []int{300, 30, 900} {
+				params.MinWidth, params.MaxWidth = width, width
+				gotDims := cached.Layout(shaper, &params, 4, tc.wrap)
+				if kept := cached.Lines[0].Glyphs[0] == glyph; kept != tc.keeps {
+					t.Fatalf("width %d: layout kept: %v, want %v", width, kept, tc.keeps)
+				}
+				glyph = cached.Lines[0].Glyphs[0]
+
+				fresh := NewTextLayout(buffer.NewPieceTable([]byte(src)))
+				if wantDims := fresh.Layout(shaper, &params, 4, tc.wrap); gotDims != wantDims {
+					t.Fatalf("width %d: dimensions differ: got %+v, want %+v", width, gotDims, wantDims)
+				}
+				if !reflect.DeepEqual(cached.Lines, fresh.Lines) {
+					t.Fatalf("width %d: lines differ: got %+v, want %+v", width, cached.Lines, fresh.Lines)
+				}
+				if !reflect.DeepEqual(cached.Paragraphs, fresh.Paragraphs) {
+					t.Fatalf("width %d: paragraphs differ: got %+v, want %+v", width, cached.Paragraphs, fresh.Paragraphs)
+				}
+				if cached.params != params {
+					t.Fatalf("width %d: the layout does not know its width: %+v", width, cached.params)
+				}
+			}
+		})
+	}
 }
 
 func TestCachedLayoutClearsDiscardedStorage(t *testing.T) {

@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"gioui.org/io/system"
 	"gioui.org/layout"
 	"gioui.org/text"
 	"github.com/go-text/typesetting/segmenter"
@@ -167,7 +168,7 @@ func (tl *TextLayout) unchanged(next []byte) (head, tail extent, sameHead int) {
 // Layout lays out the source. When only the text changed since the last call, it
 // lays out the paragraphs that differ and moves those after them.
 func (tl *TextLayout) Layout(shaper *text.Shaper, params *text.Parameters, tabWidth int, wrapLine bool) layout.Dimensions {
-	valid := shaper != nil && tl.shaper == shaper && tl.params == *params && tl.tabWidth == tabWidth && tl.wrapLine == wrapLine
+	valid := shaper != nil && tl.shaper == shaper && tl.sameParams(params, wrapLine) && tl.tabWidth == tabWidth && tl.wrapLine == wrapLine
 	tl.shaper = shaper
 	tl.params = *params
 	tl.tabWidth = tabWidth
@@ -277,6 +278,16 @@ func (tl *TextLayout) Layout(shaper *text.Shaper, params *text.Parameters, tabWi
 		}
 	}
 	return tl.dimensions()
+}
+
+// sameParams reports whether params lay the text out as the last ones did. The
+// width does not matter for lines that are not wrapped and start at the left edge.
+func (tl *TextLayout) sameParams(params *text.Parameters, wrapLine bool) bool {
+	next := *params
+	if !wrapLine && next.Alignment == text.Start && next.Locale.Direction == system.LTR {
+		next.MinWidth, next.MaxWidth = tl.params.MinWidth, tl.params.MaxWidth
+	}
+	return tl.params == next
 }
 
 func (tl *TextLayout) dimensions() layout.Dimensions {
