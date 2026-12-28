@@ -48,28 +48,20 @@ func (tl *TextLayout) SetFolds(folds []FoldRange) bool {
 func (tl *TextLayout) Folds() []FoldRange { return tl.folds }
 
 // followEdit moves the folds along with the lines that changed between two
-// layouts. A fold grows or shrinks with an edit inside it, and is dropped when
-// the edit crosses one of its ends. It reports whether a fold was dropped.
-func (tl *TextLayout) followEdit(old, new []paragraphLayout) bool {
-	delta := len(new) - len(old)
+// layouts of old and next paragraphs, of which head at the start and tail at the
+// end have the same text. A fold grows or shrinks with an edit inside it, and is
+// dropped when the edit crosses one of its ends.
+func (tl *TextLayout) followEdit(old, next, head, tail int) {
+	delta := next - old
 	// New folds already count the lines as they are now.
-	if len(tl.folds) == 0 || tl.foldsChanged || delta == 0 || len(old) == 0 {
-		return false
+	if len(tl.folds) == 0 || tl.foldsChanged || delta == 0 || old == 0 {
+		return
 	}
-	shorter := min(len(old), len(new))
-	head := 0
-	for head < shorter && old[head].text == new[head].text {
-		head++
-	}
-	tail := 0
-	for tail < shorter-head && old[len(old)-1-tail].text == new[len(new)-1-tail].text {
-		tail++
-	}
+	tail = min(tail, min(old, next)-head)
 	// Old paragraphs from head up to end were replaced.
-	end := len(old) - tail
+	end := old - tail
 
-	before := len(tl.folds)
-	kept := make([]FoldRange, 0, before)
+	kept := make([]FoldRange, 0, len(tl.folds))
 	for _, f := range tl.folds {
 		switch {
 		case head > f.Last:
@@ -86,11 +78,12 @@ func (tl *TextLayout) followEdit(old, new []paragraphLayout) bool {
 		}
 	}
 	tl.folds = kept
-	return len(kept) < before
 }
 
-// hideFolded marks the screen lines of folded paragraphs.
-func (tl *TextLayout) hideFolded() {
+// hideFolded marks the screen lines of folded paragraphs. It reports whether it
+// hid or showed one that is not from start up to end, which are new.
+func (tl *TextLayout) hideFolded(start, end int) bool {
+	changed := false
 	paragraph, next, hiddenTo := 0, 0, -1
 	for i := range tl.Lines {
 		for next < len(tl.folds) && tl.folds[next].First <= paragraph {
@@ -98,11 +91,16 @@ func (tl *TextLayout) hideFolded() {
 			next++
 		}
 		line := &tl.Lines[i]
-		line.Hidden = paragraph <= hiddenTo
+		hidden := paragraph <= hiddenTo
+		if hidden != line.Hidden && (i < start || i >= end) {
+			changed = true
+		}
+		line.Hidden = hidden
 		if n := len(line.Glyphs); n > 0 && line.Glyphs[n-1].Flags&text.FlagParagraphBreak != 0 {
 			paragraph++
 		}
 	}
+	return changed
 }
 
 // LineHidden reports whether the screen line is folded away.

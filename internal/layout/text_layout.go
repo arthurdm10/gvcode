@@ -1,13 +1,13 @@
 package layout
 
 import (
-	"bufio"
+	"bytes"
 	"fmt"
 	"image"
-	"io"
 	"math"
 	"slices"
 	"sort"
+	"strings"
 
 	"gioui.org/layout"
 	"gioui.org/text"
@@ -16,35 +16,44 @@ import (
 	"golang.org/x/image/math/fixed"
 )
 
+// paragraphLayout is what Layout keeps of a paragraph of the source.
 type paragraphLayout struct {
-	text      string
-	last      bool
-	runes     int
-	graphemes []int
-	lines     []Line
+	size  int // in bytes
+	runes int
+	lines int // screen lines
+}
+
+// cachedPositions are the caret positions on screen line number-1. Without a
+// number the slot is unused.
+type cachedPositions struct {
+	number    int
+	positions []CombinedPos
 }
 
 type TextLayout struct {
-	src          buffer.TextSource
-	reader       *bufio.Reader
-	params       text.Parameters
-	spaceGlyph   text.Glyph
-	wrapper      lineWrapper
-	seg          segmenter.Segmenter
-	shaper       *text.Shaper
-	glyphCache   map[string][]text.Glyph
-	nextCache    map[string][]text.Glyph
-	paragraphs   []paragraphLayout
-	nextParas    []paragraphLayout
-	paragraphBuf []byte
-	tabWidth     int
-	wrapLine     bool
-	folds        []FoldRange
+	src        buffer.TextSource
+	params     text.Parameters
+	spaceGlyph text.Glyph
+	wrapper    lineWrapper
+	seg        segmenter.Segmenter
+	shaper     *text.Shaper
+	// text is the source as last laid out, and paragraphs are its parts.
+	text       []byte
+	paragraphs []paragraphLayout
+	nextText   []byte
+	tabWidth   int
+	wrapLine   bool
+	folds      []FoldRange
 	// foldsChanged is set until the next Layout applies new folds.
 	foldsChanged bool
 
-	// Positions contain all possible caret positions, sorted by rune index.
-	Positions []CombinedPos
+	// linePos caches the caret positions of a few screen lines: line i in slot
+	// i%len(linePos), so that neighbours do not replace each other. Those of a
+	// whole document would take more memory than all else.
+	linePos [16]cachedPositions
+	// positions is the list that indexGlyphs appends to.
+	positions []CombinedPos
+
 	// lines contain metadata about the size and position of each line of
 	// text on the screen.
 	Lines []Line
@@ -59,12 +68,7 @@ type TextLayout struct {
 }
 
 func NewTextLayout(src buffer.TextSource) TextLayout {
-	return TextLayout{
-		src:        src,
-		reader:     bufio.NewReader(buffer.NewReader(src)),
-		glyphCache: make(map[string][]text.Glyph),
-		nextCache:  make(map[string][]text.Glyph),
-	}
+	return TextLayout{src: src}
 }
 
 // Calculate line height. Maybe there's a better way?
@@ -83,212 +87,312 @@ func (tl *TextLayout) calcLineHeight(params *text.Parameters) fixed.Int26_6 {
 	return floatToFixed(fixedToFloat(lineHeight) * lineHeightScale)
 }
 
-// reset prepares the index for reuse.
-func (tl *TextLayout) reset() {
-	tl.reader.Reset(buffer.NewReader(tl.src))
-	tl.Positions = tl.Positions[:0]
-	tl.Lines = tl.Lines[:0]
-	tl.Paragraphs = tl.Paragraphs[:0]
-	tl.Graphemes = tl.Graphemes[:0]
-	tl.bounds = image.Rectangle{}
-	tl.baseline = 0
+// commonPrefix returns how many bytes a and b start with in common.
+func commonPrefix(a, b []byte) int {
+	const chunk = 4096
+	n, i := min(len(a), len(b)), 0
+	for i+chunk <= n && bytes.Equal(a[i:i+chunk], b[i:i+chunk]) {
+		i += chunk
+	}
+	for i < n && a[i] == b[i] {
+		i++
+	}
+	return i
 }
 
-func (tl *TextLayout) readParagraph() ([]byte, error) {
-	var paragraph []byte
-	for {
-		chunk, err := tl.reader.ReadSlice('\n')
-		if len(paragraph) > 0 || err == bufio.ErrBufferFull {
-			if len(paragraph) == 0 {
-				tl.paragraphBuf = tl.paragraphBuf[:0]
+// commonSuffix returns how many bytes a and b end with in common.
+func commonSuffix(a, b []byte) int {
+	const chunk = 4096
+	n, i := min(len(a), len(b)), 0
+	for i+chunk <= n && bytes.Equal(a[len(a)-i-chunk:len(a)-i], b[len(b)-i-chunk:len(b)-i]) {
+		i += chunk
+	}
+	for i < n && a[len(a)-1-i] == b[len(b)-1-i] {
+		i++
+	}
+	return i
+}
+
+// extent is a run of paragraphs, measured in each unit.
+type extent struct {
+	paragraphs, bytes, runes, lines int
+}
+
+func (e *extent) add(p paragraphLayout) {
+	e.paragraphs++
+	e.bytes += p.size
+	e.runes += p.runes
+	e.lines += p.lines
+}
+
+// unchanged returns the paragraphs at the start and at the end of the last
+// layout that next still has. sameHead counts those at the start with the same
+// text, which may be one more: the last paragraph is laid out differently.
+func (tl *TextLayout) unchanged(next []byte) (head, tail extent, sameHead int) {
+	old := tl.text
+	prefix := commonPrefix(old, next)
+	for _, p := range tl.paragraphs {
+		end := head.bytes + p.size
+		if end > prefix {
+			break
+		}
+		if (end == len(old)) != (end == len(next)) {
+			if end > 0 && old[end-1] == '\n' {
+				sameHead = 1
 			}
-			tl.paragraphBuf = append(tl.paragraphBuf, chunk...)
-			paragraph = tl.paragraphBuf
-		} else {
-			return chunk, err
+			break
 		}
-		if err != bufio.ErrBufferFull {
-			return paragraph, err
-		}
+		head.add(p)
 	}
+	sameHead += head.paragraphs
+	if head.paragraphs == len(tl.paragraphs) || len(old) == 0 || len(next) == 0 {
+		return head, tail, sameHead
+	}
+
+	suffix := commonSuffix(old[head.bytes:], next[head.bytes:])
+	for i := len(tl.paragraphs) - 1; i >= head.paragraphs; i-- {
+		size := tail.bytes + tl.paragraphs[i].size
+		if size > suffix {
+			break
+		}
+		// The paragraph must start one in next too.
+		if at := len(next) - size; at > 0 && next[at-1] != '\n' {
+			break
+		}
+		tail.add(tl.paragraphs[i])
+	}
+	return head, tail, sameHead
 }
 
+// Layout lays out the source. When only the text changed since the last call, it
+// lays out the paragraphs that differ and moves those after them.
 func (tl *TextLayout) Layout(shaper *text.Shaper, params *text.Parameters, tabWidth int, wrapLine bool) layout.Dimensions {
-	oldParas := tl.paragraphs
-	cacheValid := tl.shaper == shaper && tl.params == *params && tl.tabWidth == tabWidth && tl.wrapLine == wrapLine
-	if !cacheValid {
-		clear(tl.glyphCache)
-		tl.paragraphs = tl.paragraphs[:0]
-	}
+	valid := shaper != nil && tl.shaper == shaper && tl.params == *params && tl.tabWidth == tabWidth && tl.wrapLine == wrapLine
 	tl.shaper = shaper
+	tl.params = *params
 	tl.tabWidth = tabWidth
 	tl.wrapLine = wrapLine
-	clear(tl.nextCache)
-	tl.nextParas = tl.nextParas[:0]
-	oldPositions := tl.Positions
-	oldParagraphs := tl.Paragraphs
-	tl.reset()
-	tl.params = *params
+	for i := range tl.linePos {
+		tl.linePos[i].number = 0
+	}
 
 	if shaper == nil {
 		tl.fakeLayout()
-	} else {
-		tl.spaceGlyph, _ = tl.shapeRune(shaper, tl.params, '\u0020')
-		cleanPrefix := cacheValid
-		cleanParagraphs := 0
-		cleanLines := 0
-		totalBytes := tl.src.Size()
-		if totalBytes > 0 {
-			runeOffset := 0
-			currentIdx := 0
-			bytesRead := 0
+		return layout.Dimensions{}
+	}
 
-			for bytesRead < totalBytes {
-				paragraph, err := tl.readParagraph()
-				if len(paragraph) == 0 {
-					break
-				}
-				bytesRead += len(paragraph)
-				isLastParagraph := bytesRead >= totalBytes || err != nil
-				runes, reused := tl.layoutNextParagraph(shaper, paragraph, currentIdx, isLastParagraph, runeOffset, tabWidth, wrapLine)
-				runeOffset += runes
-				currentIdx++
+	next := buffer.NewReader(tl.src).ReadAll(tl.nextText)
+	head, tail, sameHead := tl.unchanged(next)
+	oldCount := len(tl.paragraphs)
+	sameText := valid && oldCount > 0 && head.paragraphs == oldCount
+	if sameText && !tl.foldsChanged {
+		tl.nextText = next
+		return tl.dimensions()
+	}
+	if !valid {
+		tl.clear()
+	}
+	// Folds follow the text, whatever else changed.
+	sameTail := tail.paragraphs
+	if !valid {
+		head, tail = extent{}, extent{}
+	}
 
-				if cleanPrefix && reused {
-					cleanParagraphs++
-					cleanLines += len(tl.nextParas[len(tl.nextParas)-1].lines)
-				} else {
-					cleanPrefix = false
-				}
+	var mid newParagraphs
+	if !sameText {
+		mid = tl.layoutParagraphs(next[head.bytes:len(next)-tail.bytes], tail.paragraphs == 0, head.runes)
+	}
+	oldMid := extent{
+		paragraphs: len(tl.paragraphs) - head.paragraphs - tail.paragraphs,
+		lines:      len(tl.Lines) - head.lines - tail.lines,
+	}
+	oldTailRunes := 0
+	if tail.lines > 0 {
+		oldTailRunes = tl.Lines[head.lines+oldMid.lines].RuneOff
+	}
+	tailRunes := head.runes + mid.extent.runes
+	if !sameText {
+		tl.spliceGraphemes(mid.graphemes, head.runes, oldTailRunes, tailRunes, tail.lines > 0)
+	}
+	tl.paragraphs = slices.Replace(tl.paragraphs, head.paragraphs, head.paragraphs+oldMid.paragraphs, mid.paragraphs...)
+	tl.Lines = slices.Replace(tl.Lines, head.lines, head.lines+oldMid.lines, mid.lines...)
+	tl.text, tl.nextText = next, tl.text
 
-				if isLastParagraph {
-					break
-				}
-			}
-		} else {
-			_, reused := tl.layoutNextParagraph(shaper, nil, 0, true, 0, tabWidth, wrapLine)
-			if cleanPrefix && reused {
-				cleanParagraphs = 1
-				cleanLines = len(tl.nextParas[0].lines)
-			}
-		}
-		refold := tl.followEdit(oldParas, tl.nextParas) || tl.foldsChanged
-		if refold {
-			// Lines above the first edit appear or disappear too.
-			cleanParagraphs, cleanLines = 0, 0
-		}
-		if refold || len(tl.folds) > 0 {
-			tl.hideFolded()
-		}
-		tl.foldsChanged = false
-		tl.calculateXOffsets(cleanLines)
-		tl.calculateYOffsets(cleanLines)
-
-		positionPrefix := sort.Search(len(oldPositions), func(i int) bool {
-			return oldPositions[i].LineCol.Line >= cleanLines
-		})
-		tl.Positions = oldPositions[:positionPrefix]
-		for idx := cleanLines; idx < len(tl.Lines); idx++ {
-			line := tl.Lines[idx]
-			tl.indexGlyphs(idx, line)
-		}
-
-		for _, line := range tl.Lines {
-			if line.Hidden {
-				continue
-			}
-			tl.updateBounds(line)
-		}
-
-		cleanTrackedParagraphs := cleanParagraphs
-		if cleanLines == len(tl.Lines) {
-			cleanTrackedParagraphs = len(oldParagraphs)
-		}
-		tl.Paragraphs = oldParagraphs[:cleanTrackedParagraphs]
-		if cleanLines < len(tl.Lines) {
-			tl.trackLines(tl.Lines[cleanLines:])
-		}
-
-		lineIdx := cleanLines
-		for idx := cleanParagraphs; idx < len(tl.nextParas); idx++ {
-			nextLine := lineIdx + len(tl.nextParas[idx].lines)
-			copy(tl.nextParas[idx].lines, tl.Lines[lineIdx:nextLine])
-			lineIdx = nextLine
+	tailLine := head.lines + mid.extent.lines
+	tl.calculateXOffsets(head.lines, tailLine, head.runes)
+	if tailRunes != oldTailRunes {
+		for i := tailLine; i < len(tl.Lines); i++ {
+			tl.Lines[i].RuneOff += tailRunes - oldTailRunes
 		}
 	}
-	tl.glyphCache, tl.nextCache = tl.nextCache, tl.glyphCache
-	tl.paragraphs, tl.nextParas = tl.nextParas, tl.paragraphs
-	clear(tl.nextCache)
-	clear(tl.nextParas)
-	tl.nextParas = tl.nextParas[:0]
-	clear(tl.paragraphs[len(tl.paragraphs):cap(tl.paragraphs)])
-	clear(tl.Lines[len(tl.Lines):cap(tl.Lines)])
 
+	refold := false // lines that did not change appear or disappear
+	if len(tl.folds) > 0 || tl.foldsChanged {
+		tl.followEdit(oldCount, len(tl.paragraphs), sameHead, sameTail)
+		refold = tl.hideFolded(head.lines, tailLine)
+	}
+	tl.foldsChanged = false
+	if sameText && !refold {
+		return tl.dimensions()
+	}
+
+	moved := 0 // how far the lines after the edit move down
+	if refold {
+		tl.calculateYOffsets(0, len(tl.Lines))
+	} else {
+		tl.calculateYOffsets(head.lines, tailLine)
+		if tail.lines > 0 {
+			moved = tl.lineY(tailLine) - tl.Lines[tailLine].YOff
+		}
+		if moved != 0 {
+			for i := tailLine; i < len(tl.Lines); i++ {
+				tl.Lines[i].adjustYOff(tl.Lines[i].YOff + moved)
+			}
+		}
+	}
+
+	if refold {
+		tl.Paragraphs = appendParagraphs(tl.Paragraphs[:0], tl.Lines)
+	} else {
+		// Each paragraph but the last is one here as well.
+		end := head.paragraphs + oldMid.paragraphs
+		if tail.paragraphs == 0 {
+			end = len(tl.Paragraphs)
+		}
+		changed := appendParagraphs(nil, tl.Lines[head.lines:tailLine])
+		tl.Paragraphs = slices.Replace(tl.Paragraphs, head.paragraphs, end, changed...)
+		for i := head.paragraphs + len(changed); i < len(tl.Paragraphs); i++ {
+			p := &tl.Paragraphs[i]
+			p.RuneOff += tailRunes - oldTailRunes
+			p.StartY += moved
+			p.EndY += moved
+		}
+	}
+
+	tl.bounds = image.Rectangle{}
+	tl.baseline = 0
+	for _, line := range tl.Lines {
+		if !line.Hidden {
+			tl.updateBounds(line)
+		}
+	}
+	return tl.dimensions()
+}
+
+func (tl *TextLayout) dimensions() layout.Dimensions {
 	dims := layout.Dimensions{Size: tl.bounds.Size()}
 	dims.Baseline = dims.Size.Y - tl.baseline
 	return dims
 }
 
-func (tl *TextLayout) layoutNextParagraph(shaper *text.Shaper, paragraph []byte, paragraphIdx int, isLastParagrah bool, runeOffset int, tabWidth int, wrapLine bool) (int, bool) {
-	if paragraphIdx < len(tl.paragraphs) {
-		cached := tl.paragraphs[paragraphIdx]
-		if cached.text == string(paragraph) && cached.last == isLastParagrah {
-			tl.Lines = append(tl.Lines, cached.lines...)
-			tl.appendGraphemes(cached.graphemes, runeOffset)
-			tl.nextParas = append(tl.nextParas, cached)
-			return cached.runes, true
+// clear forgets the last layout. The storage is kept, but not what it refers to.
+func (tl *TextLayout) clear() {
+	clear(tl.Lines)
+	tl.Lines = tl.Lines[:0]
+	tl.Paragraphs = tl.Paragraphs[:0]
+	tl.Graphemes = tl.Graphemes[:0]
+	tl.paragraphs = tl.paragraphs[:0]
+	tl.text = tl.text[:0]
+	tl.bounds = image.Rectangle{}
+	tl.baseline = 0
+}
+
+// newParagraphs are paragraphs that were just laid out.
+type newParagraphs struct {
+	extent     extent
+	paragraphs []paragraphLayout
+	lines      []Line
+	graphemes  []int // offsets in the document
+}
+
+// layoutParagraphs lays out the paragraphs of src, which starts at runeOffset.
+// toEnd is set if the document ends with src.
+func (tl *TextLayout) layoutParagraphs(src []byte, toEnd bool, runeOffset int) newParagraphs {
+	var out newParagraphs
+	if len(src) == 0 && !toEnd {
+		return out
+	}
+	tl.spaceGlyph, _ = tl.shapeRune(tl.shaper, tl.params, '\u0020')
+	shaped := map[string][]text.Glyph{} // sources repeat lines
+	for {
+		size := bytes.IndexByte(src, '\n') + 1
+		if size == 0 {
+			size = len(src)
+		}
+		paragraph := string(src[:size])
+		src = src[size:]
+		last := toEnd && len(src) == 0
+
+		runes := []rune(paragraph)
+		for _, offset := range tl.graphemeOffsets(runes) {
+			offset += runeOffset + out.extent.runes
+			if len(out.graphemes) == 0 || out.graphemes[len(out.graphemes)-1] != offset {
+				out.graphemes = append(out.graphemes, offset)
+			}
+		}
+		lines := tl.layoutParagraph(shaped, paragraph, runes)
+		if strings.HasSuffix(paragraph, "\n") && len(lines) > 0 && !last {
+			lines = lines[:len(lines)-1]
+		}
+		p := paragraphLayout{size: size, runes: len(runes), lines: len(lines)}
+		out.lines = append(out.lines, lines...)
+		out.paragraphs = append(out.paragraphs, p)
+		out.extent.add(p)
+		if len(src) == 0 {
+			return out
 		}
 	}
+}
 
-	paragraphText := string(paragraph)
-	paragraphRunes := []rune(paragraphText)
-	graphemes := tl.graphemeOffsets(paragraphRunes)
-	tl.appendGraphemes(graphemes, runeOffset)
-
+func (tl *TextLayout) layoutParagraph(shaped map[string][]text.Glyph, paragraph string, runes []rune) []Line {
 	params := tl.params
 	maxWidth := params.MaxWidth
 	params.MaxWidth = 1e6
-	if !wrapLine {
+	if !tl.wrapLine {
 		maxWidth = params.MaxWidth
 	}
-	glyphs, ok := tl.glyphCache[paragraphText]
+	glyphs, ok := shaped[paragraph]
 	if !ok {
-		shaper.LayoutString(params, paragraphText)
+		tl.shaper.LayoutString(params, paragraph)
 		for {
-			glyph, ok := shaper.NextGlyph()
+			glyph, ok := tl.shaper.NextGlyph()
 			if !ok {
 				break
 			}
 			glyphs = append(glyphs, glyph)
 		}
+		shaped[paragraph] = glyphs
 	}
-	tl.nextCache[paragraphText] = glyphs
-
-	lines := tl.wrapper.WrapParagraph(slices.Values(glyphs), paragraphRunes, maxWidth, tabWidth, &tl.spaceGlyph)
-	if len(paragraph) > 0 && paragraph[len(paragraph)-1] == '\n' && len(lines) > 0 && !isLastParagrah {
-		lines = lines[:len(lines)-1]
-	}
-
-	tl.Lines = append(tl.Lines, lines...)
-	tl.nextParas = append(tl.nextParas, paragraphLayout{
-		text:      paragraphText,
-		last:      isLastParagrah,
-		runes:     len(paragraphRunes),
-		graphemes: graphemes,
-		lines:     lines,
-	})
-	return len(paragraphRunes), false
+	return tl.wrapper.WrapParagraph(slices.Values(glyphs), runes, maxWidth, tl.tabWidth, &tl.spaceGlyph)
 }
 
+// spliceGraphemes puts the boundaries mid of the new paragraphs, which start at
+// rune start, in place of those up to rune oldTail, and moves the boundaries
+// from there on to newTail. Neighbouring paragraphs share a boundary.
+func (tl *TextLayout) spliceGraphemes(mid []int, start, oldTail, newTail int, hasTail bool) {
+	from, _ := slices.BinarySearch(tl.Graphemes, start)
+	to := len(tl.Graphemes)
+	if hasTail {
+		to, _ = slices.BinarySearch(tl.Graphemes, oldTail)
+		if len(mid) > 0 {
+			mid = mid[:len(mid)-1] // the tail starts with it
+		}
+	}
+	tl.Graphemes = slices.Replace(tl.Graphemes, from, to, mid...)
+	if moved := newTail - oldTail; moved != 0 {
+		for i := from + len(mid); i < len(tl.Graphemes); i++ {
+			tl.Graphemes[i] += moved
+		}
+	}
+}
+
+// fakeLayout makes up a layout for a text that has no shaper yet: one line with
+// a glyph without a size for each rune, enough to place the caret by runes.
 func (tl *TextLayout) fakeLayout() {
-	srcReader := buffer.NewReader(tl.src)
-	// Make a fake glyph for every rune in the reader.
-	b := bufio.NewReader(srcReader)
-	for _, _, err := b.ReadRune(); err != io.EOF; _, _, err = b.ReadRune() {
-		g := text.Glyph{Runes: 1, Flags: text.FlagClusterBreak}
-		line := Line{}
-		line.append(g)
-		tl.indexGlyphs(0, line)
+	tl.clear()
+	if n := tl.src.Len(); n > 0 {
+		glyph := &text.Glyph{Runes: 1, Flags: text.FlagClusterBreak}
+		tl.Lines = append(tl.Lines, Line{Runes: n, Glyphs: slices.Repeat([]*text.Glyph{glyph}, n)})
 	}
 
 	var graphemeReader graphemeReader
@@ -302,40 +406,30 @@ func (tl *TextLayout) fakeLayout() {
 	}
 }
 
-func (tl *TextLayout) calculateYOffsets(startLine int) {
-	if startLine >= len(tl.Lines) {
-		return
-	}
-
-	lineHeight := tl.calcLineHeight(&tl.params)
-	currentY := 0
-	if startLine == 0 {
+// lineY returns the baseline of screen line i, which follows from the line above.
+func (tl *TextLayout) lineY(i int) int {
+	if i == 0 {
 		// Keep the first baseline far enough from the top to avoid clipping.
-		currentY = tl.Lines[0].Ascent.Ceil()
-	} else {
-		currentY = tl.Lines[startLine-1].YOff
-		if !tl.Lines[startLine].Hidden {
-			currentY += lineHeight.Round()
-		}
+		return tl.Lines[0].Ascent.Ceil()
 	}
-	for i := startLine; i < len(tl.Lines); i++ {
-		if i > startLine && !tl.Lines[i].Hidden {
-			currentY += lineHeight.Round()
-		}
-		tl.Lines[i].adjustYOff(currentY)
+	y := tl.Lines[i-1].YOff
+	if !tl.Lines[i].Hidden {
+		y += tl.calcLineHeight(&tl.params).Round()
+	}
+	return y
+}
+
+func (tl *TextLayout) calculateYOffsets(start, end int) {
+	for i := start; i < end; i++ {
+		tl.Lines[i].adjustYOff(tl.lineY(i))
 	}
 }
 
-func (tl *TextLayout) calculateXOffsets(startLine int) {
-	runeOff := 0
-	if startLine > 0 {
-		previous := tl.Lines[startLine-1]
-		runeOff = previous.RuneOff + previous.Runes
-	}
-	for i := startLine; i < len(tl.Lines); i++ {
-		line := tl.Lines[i]
+func (tl *TextLayout) calculateXOffsets(start, end, runeOff int) {
+	for i := start; i < end; i++ {
+		line := &tl.Lines[i]
 		alignOff := tl.params.Alignment.Align(tl.params.Locale.Direction, line.Width, tl.params.MaxWidth)
-		tl.Lines[i].recompute(alignOff, runeOff)
+		line.recompute(alignOff, runeOff)
 		runeOff += line.Runes
 	}
 }
@@ -365,15 +459,6 @@ func (tl *TextLayout) graphemeOffsets(paragraph []rune) []int {
 	return offsets
 }
 
-func (tl *TextLayout) appendGraphemes(offsets []int, runeOffset int) {
-	for _, offset := range offsets {
-		offset += runeOffset
-		if len(tl.Graphemes) == 0 || tl.Graphemes[len(tl.Graphemes)-1] != offset {
-			tl.Graphemes = append(tl.Graphemes, offset)
-		}
-	}
-}
-
 func (tl *TextLayout) updateBounds(line Line) {
 	logicalBounds := line.bounds()
 	if tl.bounds == (image.Rectangle{}) {
@@ -387,39 +472,87 @@ func (tl *TextLayout) updateBounds(line Line) {
 	}
 }
 
-func (tl *TextLayout) trackLines(lines []Line) {
-	if len(lines) <= 0 {
-		tl.Paragraphs = append(tl.Paragraphs, Paragraph{})
-		return
-	}
-
+// appendParagraphs appends the paragraphs that lines make up to dst.
+func appendParagraphs(dst []Paragraph, lines []Line) []Paragraph {
 	rng := Paragraph{}
 	for _, l := range lines {
-		hasBreak := rng.Add(l)
-
-		if hasBreak {
-			tl.Paragraphs = append(tl.Paragraphs, rng)
+		if rng.Add(l) {
+			dst = append(dst, rng)
 			rng = Paragraph{}
 		}
 	}
-
 	if rng != (Paragraph{}) {
-		tl.Paragraphs = append(tl.Paragraphs, rng)
+		dst = append(dst, rng)
 	}
+	return dst
 }
 
 func (tl *TextLayout) insertPosition(pos CombinedPos) {
-	lastIdx := len(tl.Positions) - 1
-	if lastIdx >= 0 {
-		lastPos := tl.Positions[lastIdx]
-		if lastPos.Runes == pos.Runes && (lastPos.Y != pos.Y || (lastPos.X == pos.X)) {
-			// If we insert a consecutive position with the same logical position,
-			// overwrite the previous position with the new one.
-			tl.Positions[lastIdx] = pos
-			return
+	if last := len(tl.positions) - 1; last >= 0 && replaces(pos, tl.positions[last]) {
+		tl.positions[last] = pos
+		return
+	}
+	tl.positions = append(tl.positions, pos)
+}
+
+// replaces reports whether pos takes the place of the position last before it:
+// both are the same place in the text.
+func replaces(pos, last CombinedPos) bool {
+	return last.Runes == pos.Runes && (last.Y != pos.Y || last.X == pos.X)
+}
+
+// linePositions returns the caret positions on screen line i, sorted by rune.
+// They are valid until a call for a line far from it.
+func (tl *TextLayout) linePositions(i int) []CombinedPos {
+	slot := &tl.linePos[i%len(tl.linePos)]
+	if slot.number == i+1 {
+		return slot.positions
+	}
+	tl.positions = slot.positions[:0]
+	// The end of a wrapped line is the start of the next one.
+	var next CombinedPos
+	hasNext := i+1 < len(tl.Lines)
+	if hasNext {
+		first := tl.Lines[i+1]
+		first.Glyphs = first.Glyphs[:min(1, len(first.Glyphs))]
+		tl.indexGlyphs(i+1, first)
+		if hasNext = len(tl.positions) > 0; hasNext {
+			next = tl.positions[0]
 		}
 	}
-	tl.Positions = append(tl.Positions, pos)
+	tl.positions = tl.positions[:0]
+	tl.indexGlyphs(i, tl.Lines[i])
+	if last := len(tl.positions) - 1; hasNext && last >= 0 && replaces(next, tl.positions[last]) {
+		tl.positions = tl.positions[:last]
+	}
+	slot.number, slot.positions = i+1, tl.positions
+	return tl.positions
+}
+
+// posIndex is where a caret position is: number i on a screen line.
+type posIndex struct {
+	line, i int
+}
+
+// after returns the first position after at.
+func (tl *TextLayout) after(at posIndex) (CombinedPos, posIndex, bool) {
+	at.i++
+	for ; at.line < len(tl.Lines); at = (posIndex{line: at.line + 1}) {
+		if ps := tl.linePositions(at.line); at.i < len(ps) {
+			return ps[at.i], at, true
+		}
+	}
+	return CombinedPos{}, posIndex{}, false
+}
+
+// lastBefore returns the last position above screen line.
+func (tl *TextLayout) lastBefore(line int) (CombinedPos, posIndex, bool) {
+	for line--; line >= 0; line-- {
+		if ps := tl.linePositions(line); len(ps) > 0 {
+			return ps[len(ps)-1], posIndex{line, len(ps) - 1}, true
+		}
+	}
+	return CombinedPos{}, posIndex{}, false
 }
 
 // Glyph indexes the provided glyph, generating text cursor positions for it.
@@ -514,107 +647,120 @@ func (tl *TextLayout) indexGlyphs(idx int, line Line) {
 // an unmodified position acquired from one of the closest* methods. If eof is
 // true, there was no next position.
 func (tl *TextLayout) incrementPosition(pos CombinedPos) (next CombinedPos, eof bool) {
-	candidate, index := tl.ClosestToRune(pos.Runes)
-	for candidate != pos && index+1 < len(tl.Positions) {
-		index++
-		candidate = tl.Positions[index]
+	candidate, at := tl.closestToRune(pos.Runes)
+	for {
+		following, followingAt, ok := tl.after(at)
+		if !ok {
+			return candidate, true
+		}
+		if candidate == pos {
+			return following, false
+		}
+		candidate, at = following, followingAt
 	}
-	if index+1 < len(tl.Positions) {
-		return tl.Positions[index+1], false
-	}
-	return candidate, true
 }
 
-func (tl *TextLayout) ClosestToRune(runeIdx int) (CombinedPos, int) {
-	if len(tl.Positions) == 0 {
-		return CombinedPos{}, 0
-	}
-	i := sort.Search(len(tl.Positions), func(i int) bool {
-		pos := tl.Positions[i]
-		return pos.Runes >= runeIdx
+// ClosestToRune returns the first position at runeIdx, or the last one before it.
+func (tl *TextLayout) ClosestToRune(runeIdx int) CombinedPos {
+	pos, _ := tl.closestToRune(runeIdx)
+	return pos
+}
+
+func (tl *TextLayout) closestToRune(runeIdx int) (CombinedPos, posIndex) {
+	line := sort.Search(len(tl.Lines), func(i int) bool {
+		return tl.Lines[i].RuneOff+tl.Lines[i].Runes >= runeIdx
 	})
-	if i > 0 {
-		i--
+	// The rune is usually on this line. If not, its positions start after the rune.
+	at := posIndex{line: line, i: -1}
+	pos, first, ok := tl.after(at)
+	if !ok || pos.Runes > runeIdx {
+		if pos, at, ok = tl.lastBefore(line); !ok {
+			at = posIndex{line: 0, i: -1}
+		}
+	} else if at = first; pos.Runes == runeIdx {
+		return pos, at
+	} else {
+		ps := tl.linePositions(at.line)
+		at.i = sort.Search(len(ps), func(i int) bool { return ps[i].Runes >= runeIdx })
+		if at.i < len(ps) && ps[at.i].Runes == runeIdx {
+			return ps[at.i], at
+		}
+		at.i--
+		pos = ps[at.i]
 	}
-	closest := tl.Positions[i]
-	closestI := i
-	for ; i < len(tl.Positions); i++ {
-		if tl.Positions[i].Runes == runeIdx {
-			return tl.Positions[i], i
+	for {
+		next, nextAt, more := tl.after(at)
+		if !more || ok && next.Runes > runeIdx {
+			return pos, at
+		}
+		pos, at, ok = next, nextAt, true
+		if pos.Runes >= runeIdx {
+			return pos, at
 		}
 	}
-	return closest, closestI
 }
 
 func (tl *TextLayout) ClosestToLineCol(lineCol ScreenPos) CombinedPos {
-	if len(tl.Positions) == 0 {
-		return CombinedPos{}
+	if lineCol.Line >= 0 && lineCol.Line < len(tl.Lines) {
+		ps := tl.linePositions(lineCol.Line)
+		i := sort.Search(len(ps), func(i int) bool { return ps[i].LineCol.Col >= lineCol.Col })
+		if i < len(ps) && ps[i].LineCol == lineCol {
+			return ps[i]
+		}
+		if i > 0 {
+			return ps[i-1]
+		}
 	}
-	i := sort.Search(len(tl.Positions), func(i int) bool {
-		pos := tl.Positions[i]
-		return pos.LineCol.Line > lineCol.Line || (pos.LineCol.Line == lineCol.Line && pos.LineCol.Col >= lineCol.Col)
-	})
-	if i > 0 {
-		i--
+	if pos, _, ok := tl.lastBefore(min(max(lineCol.Line, 0), len(tl.Lines))); ok {
+		return pos
 	}
-	prior := tl.Positions[i]
-	if i+1 >= len(tl.Positions) {
-		return prior
-	}
-	next := tl.Positions[i+1]
-	if next.LineCol != lineCol {
-		return prior
-	}
-	return next
+	pos, _, _ := tl.after(posIndex{line: 0, i: -1})
+	return pos
 }
 
 func (tl *TextLayout) ClosestToXY(x fixed.Int26_6, y int) CombinedPos {
-	if len(tl.Positions) == 0 {
+	if len(tl.Lines) == 0 {
 		return CombinedPos{}
 	}
-	i := sort.Search(len(tl.Positions), func(i int) bool {
-		pos := tl.Positions[i]
-		return pos.Y+pos.Descent.Round() >= y
+	line := sort.Search(len(tl.Lines), func(i int) bool {
+		return tl.Lines[i].YOff+tl.Lines[i].Descent.Round() >= y
 	})
-	// If no position was greater than the provided Y, the text is too
-	// short. Return either the last position or (if there are no
-	// positions) the zero position.
-	if i == len(tl.Positions) {
-		last := tl.Positions[i-1]
+	// If no line is below the provided Y, the text is too short: take its end.
+	if line == len(tl.Lines) {
+		last, _, _ := tl.lastBefore(line)
 		if tl.LineHidden(last.LineCol.Line) {
 			return tl.ClosestToLineCol(ScreenPos{Line: tl.VisibleLine(last.LineCol.Line, -1), Col: math.MaxInt})
 		}
 		return last
 	}
-	if line := tl.Positions[i].LineCol.Line; tl.LineHidden(line) {
+	if tl.LineHidden(line) {
 		// A folded line shares its Y with the header above it.
-		header := tl.VisibleLine(line, -1)
-		i = sort.Search(len(tl.Positions), func(i int) bool {
-			return tl.Positions[i].LineCol.Line >= header
-		})
+		line = tl.VisibleLine(line, -1)
 	}
-	first := tl.Positions[i]
+	first, at, ok := tl.after(posIndex{line: line, i: -1})
+	if !ok {
+		last, _, _ := tl.lastBefore(line)
+		return last
+	}
 	// Find the best X coordinate.
-	closest := i
+	closest := first
 	closestDist := dist(first.X, x)
-	line := first.LineCol.Line
 	// NOTE(whereswaldon): there isn't a simple way to accelerate this. Bidi text means that the x coordinates
 	// for positions have no fixed relationship. In the future, we can consider sorting the positions
 	// on a line by their x coordinate and caching that. It'll be a one-time O(nlogn) per line, but
 	// subsequent uses of this function for that line become O(logn). Right now it's always O(n).
-	for i := i + 1; i < len(tl.Positions) && tl.Positions[i].LineCol.Line == line; i++ {
-		candidate := tl.Positions[i]
+	for _, candidate := range tl.linePositions(at.line)[at.i+1:] {
 		distance := dist(candidate.X, x)
 		// If we are *really* close to the current position candidate, just choose it.
 		if distance.Round() == 0 {
-			return tl.Positions[i]
+			return candidate
 		}
 		if distance < closestDist {
 			closestDist = distance
-			closest = i
+			closest = candidate
 		}
 	}
-	return tl.Positions[closest]
+	return closest
 }
 
 // locate returns highlight regions covering the glyphs that represent the runes in
@@ -627,8 +773,8 @@ func (tl *TextLayout) Locate(viewport image.Rectangle, startRune, endRune int, r
 		startRune, endRune = endRune, startRune
 	}
 	rects = rects[:0]
-	caretStart, _ := tl.ClosestToRune(startRune)
-	caretEnd, _ := tl.ClosestToRune(endRune)
+	caretStart := tl.ClosestToRune(startRune)
+	caretEnd := tl.ClosestToRune(endRune)
 
 	for lineIdx := caretStart.LineCol.Line; lineIdx < len(tl.Lines); lineIdx++ {
 		if lineIdx > caretEnd.LineCol.Line {

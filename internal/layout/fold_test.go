@@ -58,7 +58,7 @@ func TestFoldsFollowEdits(t *testing.T) {
 			if !reflect.DeepEqual(tl.Paragraphs, fresh.Paragraphs) {
 				t.Error("cached paragraphs differ from a fresh layout")
 			}
-			if !reflect.DeepEqual(tl.Positions, fresh.Positions) {
+			if !slices.Equal(allPositions(&tl), allPositions(&fresh)) {
 				t.Error("cached positions differ from a fresh layout")
 			}
 		})

@@ -164,8 +164,7 @@ func (e *TextView) makeValid() {
 
 func (e *TextView) closestToRune(runeIdx int) lt.CombinedPos {
 	e.makeValid()
-	pos, _ := e.layouter.ClosestToRune(runeIdx)
-	return pos
+	return e.layouter.ClosestToRune(runeIdx)
 }
 
 func (e *TextView) closestToLineCol(line, col int) lt.CombinedPos {

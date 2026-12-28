@@ -26,15 +26,15 @@ func (e *Editor) buildGutterContext(gtx layout.Context, shaper *text.Shaper) gut
 	viewport := e.text.Viewport()
 	textLayout := e.text.TextLayout()
 
-	// Convert internal Paragraphs to gutter.Paragraph slice
-	paragraphs := make([]gutter.Paragraph, 0, len(textLayout.Paragraphs))
-	for i, p := range textLayout.Paragraphs {
-		// Skip folded paragraphs and those outside the viewport
-		if p.Hidden || p.EndY < viewport.Min.Y {
+	// Convert the paragraphs in the viewport to a gutter.Paragraph slice.
+	all := textLayout.Paragraphs
+	first := sort.Search(len(all), func(i int) bool { return all[i].EndY >= viewport.Min.Y })
+	end := sort.Search(len(all), func(i int) bool { return all[i].StartY > viewport.Max.Y })
+	paragraphs := make([]gutter.Paragraph, 0, max(end-first, 0))
+	for i := first; i < end; i++ {
+		p := all[i]
+		if p.Hidden { // folded
 			continue
-		}
-		if p.StartY > viewport.Max.Y {
-			break
 		}
 		paragraphs = append(paragraphs, gutter.Paragraph{
 			StartY:  p.StartY,

@@ -2,6 +2,7 @@ package layout
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -32,8 +33,8 @@ func TestCachedLayoutMatchesFreshLayoutAfterEdit(t *testing.T) {
 		if !reflect.DeepEqual(cached.Paragraphs, fresh.Paragraphs) {
 			t.Fatalf("paragraphs differ: got %+v, want %+v", cached.Paragraphs, fresh.Paragraphs)
 		}
-		if !reflect.DeepEqual(cached.Positions, fresh.Positions) {
-			t.Fatalf("positions differ: got %+v, want %+v", cached.Positions, fresh.Positions)
+		if got, want := allPositions(&cached), allPositions(&fresh); !slices.Equal(got, want) {
+			t.Fatalf("positions differ: got %+v, want %+v", got, want)
 		}
 		if !reflect.DeepEqual(cached.Graphemes, fresh.Graphemes) {
 			t.Fatalf("graphemes differ: got %+v, want %+v", cached.Graphemes, fresh.Graphemes)
@@ -62,17 +63,6 @@ func TestCachedLayoutClearsDiscardedStorage(t *testing.T) {
 	buf.SetText([]byte("short"))
 	tl.Layout(shaper, &params, 4, true)
 
-	if len(tl.nextParas) != 0 {
-		t.Fatalf("inactive paragraph cache length = %d, want 0", len(tl.nextParas))
-	}
-	if len(tl.nextCache) != 0 {
-		t.Fatalf("inactive glyph cache length = %d, want 0", len(tl.nextCache))
-	}
-	for _, paragraph := range tl.paragraphs[len(tl.paragraphs):cap(tl.paragraphs)] {
-		if paragraph.text != "" || len(paragraph.lines) != 0 || len(paragraph.graphemes) != 0 {
-			t.Fatal("discarded paragraph cache still holds data")
-		}
-	}
 	for _, line := range tl.Lines[len(tl.Lines):cap(tl.Lines)] {
 		if len(line.Glyphs) != 0 {
 			t.Fatal("discarded line cache still holds glyphs")
@@ -90,10 +80,10 @@ func TestLayoutReadsParagraphLargerThanBuffer(t *testing.T) {
 	if len(tl.paragraphs) != 2 {
 		t.Fatalf("paragraph count = %d, want 2", len(tl.paragraphs))
 	}
-	if got := tl.paragraphs[0].text; got != longLine+"\n" {
-		t.Fatalf("first paragraph length = %d, want %d", len(got), len(longLine)+1)
+	if got := tl.paragraphs[0].size; got != len(longLine)+1 {
+		t.Fatalf("first paragraph length = %d, want %d", got, len(longLine)+1)
 	}
-	if got := tl.paragraphs[1].text; got != "tail" {
+	if got := string(tl.text[tl.paragraphs[0].size:]); got != "tail" {
 		t.Fatalf("last paragraph = %q, want %q", got, "tail")
 	}
 }
