@@ -8,6 +8,7 @@ import (
 
 	"gioui.org/font"
 	"gioui.org/text"
+	"github.com/oligo/gvcode/internal/buffer"
 	"golang.org/x/image/math/fixed"
 )
 
@@ -61,5 +62,27 @@ func TestWrapParagraph(t *testing.T) {
 				t.Fail()
 			}
 		})
+	}
+}
+
+// A glyph may stand for several runes, which the wrapper takes back at once.
+func TestWrapCombinedRunes(t *testing.T) {
+	for width := 20; width < 160; width++ {
+		buf := buffer.NewTextSource()
+		buf.SetText([]byte("mov rax, 1e\u0301e\u0301e\u0301\n\tlong words e\u0301\nX"))
+		params := text.Parameters{PxPerEm: fixed.I(14), MaxWidth: width}
+		tl := NewTextLayout(buf)
+		tl.Layout(text.NewShaper(), &params, 4, true)
+
+		if len(tl.Paragraphs) != 3 {
+			t.Errorf("width %d: %d paragraphs, want 3", width, len(tl.Paragraphs))
+		}
+		runes := 0
+		for _, line := range tl.Lines {
+			runes += line.Runes
+		}
+		if runes != buf.Len() {
+			t.Errorf("width %d: lines have %d runes, want %d", width, runes, buf.Len())
+		}
 	}
 }

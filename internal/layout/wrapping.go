@@ -146,31 +146,18 @@ func (b *glyphReader) next(runeOff int) text.Glyph {
 	return gl
 }
 
+// seekTo goes back to the first glyph of the cluster that starts at runeOff.
 func (b *glyphReader) seekTo(runeOff int) {
-	if b.offset == runeOff {
+	if b.offset <= runeOff {
 		return
 	}
-
-	if runeOff-b.offset > 0 {
-		for runeOff > b.offset {
-			if b.glyphOff > len(b.buf) {
-				break
-			}
-			if gl := b.buf[b.glyphOff-1]; gl.Runes > 0 {
-				b.offset++
-			}
-			b.glyphOff++
-		}
-	} else {
-		for b.offset > runeOff {
-			if b.glyphOff <= 0 {
-				break
-			}
-			if gl := b.buf[b.glyphOff-1]; gl.Runes > 0 {
-				b.offset--
-			}
-			b.glyphOff--
-		}
+	for b.glyphOff > 0 && b.offset > runeOff {
+		b.glyphOff--
+		b.offset -= int(b.buf[b.glyphOff].Runes)
+	}
+	// Only the last glyph of a cluster has its runes.
+	for b.glyphOff > 0 && b.buf[b.glyphOff-1].Runes == 0 {
+		b.glyphOff--
 	}
 }
 
