@@ -29,6 +29,9 @@ type TextPainter struct {
 	// runBuffer buffers runs of a line. This is passed down to the splitter to
 	// decrease allocations. It works as we are rendering line by line.
 	runBuffer []RenderRun
+	// decoBuffer holds the decoration runs of a line, whose backgrounds are
+	// painted before the text and whose strokes are painted after it.
+	decoBuffer []RenderRun
 	// line height calculated when layouting the document.
 	lineHeight fixed.Int26_6
 }
@@ -65,10 +68,15 @@ func (tp *TextPainter) Paint(gtx layout.Context, shaper *text.Shaper, lines []lt
 			Y: float32(line.YOff),
 		}.Sub(layout.FPt(tp.viewport.Min))
 
-		// draw text with syntax token styles first.
+		tp.decoBuffer = tp.decoBuffer[:0]
+		if !isNil(decorations) {
+			decorations.Split(line, &tp.decoBuffer)
+		}
+		// Decoration backgrounds go under the text, which stays readable whatever
+		// their color, and the strokes of decorations over it.
+		tp.paintBackgrounds(gtx, lineOff, tp.decoBuffer)
 		tp.paintText(gtx, shaper, lineOff, line, defaultColor, syntaxTokens)
-		// And then draw decorations.
-		tp.paintDecorations(gtx, shaper, lineOff, line, defaultColor, decorations)
+		tp.paintDecorations(gtx, lineOff, tp.decoBuffer, defaultColor)
 	}
 
 	call := m.Stop()
@@ -92,59 +100,70 @@ func (tp *TextPainter) paintText(gtx layout.Context, shaper *text.Shaper, lineOf
 		})
 	}
 
-	tp.paintLine(gtx, shaper, lineOff, tp.runBuffer, defaultMaterial, false)
-}
+	tp.paintBackgrounds(gtx, lineOff, tp.runBuffer)
 
-func (tp *TextPainter) paintDecorations(gtx layout.Context, shaper *text.Shaper, lineOff f32.Point, line lt.Line,
-	defaultMaterial op.CallOp, decorations LineSplitter) {
-	if isNil(decorations) {
-		return
-	}
-	decorations.Split(line, &tp.runBuffer)
-	tp.paintLine(gtx, shaper, lineOff, tp.runBuffer, defaultMaterial, true)
-}
-
-func (tp *TextPainter) paintLine(gtx layout.Context, shaper *text.Shaper, lineOffset f32.Point, runs []RenderRun,
-	defaultMaterial op.CallOp, noText bool) {
-	// Let drawing begin at the offset of the entire line.
-	defer op.Affine(f32.Affine2D{}.Offset(lineOffset)).Push(gtx.Ops).Pop()
-
-	// Iterate through the runs to paint the text.
-	for _, run := range runs {
-		// paint at the run offset.
-		spanOffset := op.Affine(f32.Affine2D{}.Offset(f32.Point{X: float32(run.Offset.Round())})).Push(gtx.Ops)
-
-		// draw background
-		if run.Bg != (op.CallOp{}) {
-			rect := tp.adjustPadding(run.Bounds())
-			bgClip := clip.Rect(rect).Push(gtx.Ops)
-			run.Bg.Add(gtx.Ops)
-			paint.PaintOp{}.Add(gtx.Ops)
-			bgClip.Pop()
-		}
-
-		if !noText {
-			// draw glyph
-			tp.drawText(gtx, shaper, &run, defaultMaterial)
-		}
-
-		// draw underline and other styles.
-		if run.Underline != nil {
-			tp.drawUnderline(gtx, &run, defaultMaterial)
-		}
-		if run.Strikethrough != nil {
-			tp.drawStrikethrough(gtx, &run, defaultMaterial)
-		}
-		if run.Border != nil {
-			tp.drawBorder(gtx, &run, defaultMaterial)
-		}
-		if run.Squiggle != nil {
-			tp.drawSquiggle(gtx, &run, defaultMaterial)
-		}
-
+	defer op.Affine(f32.Affine2D{}.Offset(lineOff)).Push(gtx.Ops).Pop()
+	for i := range tp.runBuffer {
+		run := &tp.runBuffer[i]
+		spanOffset := pushRunOffset(gtx, run)
+		tp.drawText(gtx, shaper, run, defaultMaterial)
+		tp.drawStyles(gtx, run, defaultMaterial)
 		spanOffset.Pop()
 	}
+}
 
+// paintDecorations paints everything of runs but their text and backgrounds.
+func (tp *TextPainter) paintDecorations(gtx layout.Context, lineOff f32.Point, runs []RenderRun, defaultMaterial op.CallOp) {
+	if len(runs) == 0 {
+		return
+	}
+	defer op.Affine(f32.Affine2D{}.Offset(lineOff)).Push(gtx.Ops).Pop()
+	for i := range runs {
+		spanOffset := pushRunOffset(gtx, &runs[i])
+		tp.drawStyles(gtx, &runs[i], defaultMaterial)
+		spanOffset.Pop()
+	}
+}
+
+// paintBackgrounds fills the bounds of the runs that have a background.
+func (tp *TextPainter) paintBackgrounds(gtx layout.Context, lineOff f32.Point, runs []RenderRun) {
+	if len(runs) == 0 {
+		return
+	}
+	defer op.Affine(f32.Affine2D{}.Offset(lineOff)).Push(gtx.Ops).Pop()
+	for i := range runs {
+		run := &runs[i]
+		if run.Bg == (op.CallOp{}) {
+			continue
+		}
+		spanOffset := pushRunOffset(gtx, run)
+		bgClip := clip.Rect(tp.adjustPadding(run.Bounds())).Push(gtx.Ops)
+		run.Bg.Add(gtx.Ops)
+		paint.PaintOp{}.Add(gtx.Ops)
+		bgClip.Pop()
+		spanOffset.Pop()
+	}
+}
+
+// pushRunOffset moves the origin from the start of the line to that of run.
+func pushRunOffset(gtx layout.Context, run *RenderRun) op.TransformStack {
+	return op.Affine(f32.Affine2D{}.Offset(f32.Point{X: float32(run.Offset.Round())})).Push(gtx.Ops)
+}
+
+// drawStyles draws the underline and the other strokes of run.
+func (tp *TextPainter) drawStyles(gtx layout.Context, run *RenderRun, defaultMaterial op.CallOp) {
+	if run.Underline != nil {
+		tp.drawUnderline(gtx, run, defaultMaterial)
+	}
+	if run.Strikethrough != nil {
+		tp.drawStrikethrough(gtx, run, defaultMaterial)
+	}
+	if run.Border != nil {
+		tp.drawBorder(gtx, run, defaultMaterial)
+	}
+	if run.Squiggle != nil {
+		tp.drawSquiggle(gtx, run, defaultMaterial)
+	}
 }
 
 func (tp *TextPainter) drawText(gtx layout.Context, shaper *text.Shaper, run *RenderRun, defaultMaterial op.CallOp) {
