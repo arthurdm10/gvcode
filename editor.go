@@ -81,6 +81,10 @@ type Editor struct {
 	wordHighlighter wordHighlighter
 	// selection highlighting state
 	selectionHighlighter selectionHighlighter
+	// noOccurrenceHighlights turns both highlighters off.
+	noOccurrenceHighlights bool
+	// steadyCaret keeps the caret from blinking.
+	steadyCaret bool
 
 	// line ending detected when the editor loads content
 	lineEnding LineEnding
@@ -248,7 +252,9 @@ func (e *Editor) layout(gtx layout.Context) layout.Dimensions {
 	e.dragger.Add(gtx.Ops)
 	e.hover.Add(gtx.Ops)
 	e.showCaret = false
-	if gtx.Focused(e) {
+	if gtx.Focused(e) && e.steadyCaret {
+		e.showCaret = true
+	} else if gtx.Focused(e) {
 		now := gtx.Now
 		dt := now.Sub(e.blinkStart)
 		blinking := dt < maxBlinkDuration
@@ -279,10 +285,10 @@ func (e *Editor) layout(gtx layout.Context) layout.Dimensions {
 	if e.Len() > 0 {
 		e.paintSelection(gtx, selectColor)
 		e.text.HighlightMatchingBrackets(gtx, selectColor.Op(gtx.Ops))
-		if e.wordHighlighter.IsDirty() {
+		if !e.noOccurrenceHighlights && e.wordHighlighter.IsDirty() {
 			e.wordHighlighter.HighlightAtCaret(e.colorPalette.SelectColor)
 		}
-		if e.selectionHighlighter.IsDirty() {
+		if !e.noOccurrenceHighlights && e.selectionHighlighter.IsDirty() {
 			e.selectionHighlighter.HighlightSelection(e.colorPalette.SelectColor)
 		}
 

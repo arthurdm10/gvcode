@@ -85,6 +85,9 @@ func (wh *wordHighlighter) Clear() {
 
 // MarkActive marks that word highlighting needs to be updated or not.
 func (wh *wordHighlighter) MarkActive(active bool) {
+	if wh.editor.noOccurrenceHighlights {
+		return
+	}
 	wh.active = active
 	if !active {
 		wh.editor.ClearDecorations(wordHighlightSource)

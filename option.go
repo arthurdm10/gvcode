@@ -150,6 +150,29 @@ func WithAutoCompletion(completor Completion) EditorOption {
 	}
 }
 
+// WithOccurrenceHighlights controls whether the editor highlights the other
+// places where the word at the caret or the selected text occurs. It is on by
+// default. Each caret move reads the whole text for them.
+func WithOccurrenceHighlights(enabled bool) EditorOption {
+	return func(e *Editor) {
+		e.initBuffer()
+		e.noOccurrenceHighlights = !enabled
+		if !enabled {
+			e.wordHighlighter.Clear()
+			e.selectionHighlighter.Clear()
+		}
+	}
+}
+
+// WithCaretBlink controls whether the caret of the focused editor blinks, which
+// it does by default. A steady caret asks for no frames.
+func WithCaretBlink(enabled bool) EditorOption {
+	return func(e *Editor) {
+		e.initBuffer()
+		e.steadyCaret = !enabled
+	}
+}
+
 // WithColorScheme configures the color scheme used for styling syntax tokens.
 // Syntax highlight implementations should align with the token types used in the
 // ColorScheme.
