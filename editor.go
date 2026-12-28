@@ -74,6 +74,8 @@ type Editor struct {
 	commands map[key.Name][]keyCommand
 	// autoInsertions tracks recently inserted closing brackets or quotes.
 	autoInsertions map[int]rune
+	// rawQuotes are the quotes inside which a backslash escapes nothing.
+	rawQuotes string
 	// gutterWidth can be used to guide to set the horizontal offset when
 	// laying out a horizontal scrollbar.
 	gutterWidth int
@@ -560,6 +562,7 @@ func (e *Editor) undo() (EditorEvent, bool) {
 	if !ok {
 		return nil, false
 	}
+	clear(e.autoInsertions) // their offsets are those of the text before the undo
 
 	var start, end int
 	for _, pos := range positions {
@@ -579,6 +582,7 @@ func (e *Editor) redo() (EditorEvent, bool) {
 	if !ok {
 		return nil, false
 	}
+	clear(e.autoInsertions)
 
 	var start, end int
 	for _, pos := range positions {

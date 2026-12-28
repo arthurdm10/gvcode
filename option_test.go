@@ -19,6 +19,73 @@ import (
 	"github.com/oligo/gvcode/textstyle/syntax"
 )
 
+// typeText types s one rune at a time at the caret.
+func typeText(e *Editor, s string) {
+	for _, r := range s {
+		at, end := e.Selection()
+		e.onTextInput(key.EditEvent{Range: key.Range{Start: at, End: end}, Text: string(r)})
+	}
+}
+
+func newTypingEditor(content string, opts ...EditorOption) *Editor {
+	e := &Editor{}
+	e.WithOptions(append(opts, WithTextSize(unit.Sp(14)))...)
+	e.SetText(content)
+	e.text.Layout(layout.Context{Constraints: layout.Exact(image.Pt(800, 600))}, text.NewShaper())
+	return e
+}
+
+func TestTypedQuotes(t *testing.T) {
+	for _, tc := range []struct {
+		name, raw, typed, want string
+	}{
+		{"open quote is closed", "", `'`, `''`},
+		{"closing quote is skipped", "", `'a' "b" ("c")`, `'a' "b" ("c")`},
+		{"empty", "", `"" x`, `"" x`},
+		{"apostrophe in a word", "", `don't`, `don't`},
+		{"escaped quote", "", `"a\"b\""`, `"a\"b\""`},
+		{"escaped backslash", "", `'\\'`, `'\\'`},
+		{"raw quote after a backslash", "'", `'\'`, `'\'`},
+		{"raw applies to the given quotes only", "'", `"\""`, `"\""`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newTypingEditor("", WithRawQuotes(tc.raw))
+			typeText(e, tc.typed)
+			if got := e.Text(); got != tc.want {
+				t.Fatalf("typed %q, editor holds %q, want %q", tc.typed, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestQuoteNotInsertedByEditorIsNotSkipped(t *testing.T) {
+	e := newTypingEditor(`"`)
+	typeText(e, `"`)
+	if got := e.Text(); got == `"` {
+		t.Fatal("typing a quote before one that was there already did nothing")
+	}
+
+	// Undo takes the pair back; a quote that is at its place later is not it.
+	e = newTypingEditor("")
+	typeText(e, `"`)
+	e.undo()
+	e.Insert(`x"`)
+	e.SetCaret(1, 1)
+	typeText(e, `"`)
+	if got, want := e.Text(), `x""`; got != want {
+		t.Fatalf("text = %q, want %q", got, want)
+	}
+
+	// Typing over a selection replaces it.
+	e = newTypingEditor("")
+	typeText(e, `(`)
+	e.SetCaret(1, 2)
+	typeText(e, `)`)
+	if got, want := e.Text(), `()`; got != want {
+		t.Fatalf("text = %q, want %q", got, want)
+	}
+}
+
 // focusedFrames focuses e and returns a function that lays it out at a time
 // and returns when it asks for the next frame, if it does.
 func focusedFrames(e *Editor) func(now time.Time, events ...key.Event) (time.Time, bool) {

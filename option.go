@@ -96,6 +96,16 @@ func WithQuotePairs(quotePairs map[rune]rune) EditorOption {
 	}
 }
 
+// WithRawQuotes sets the quotes inside which a backslash is an ordinary character.
+// Inside all others, which is the default, a quote typed after a backslash is
+// part of the quoted text: it is neither paired nor does it end the text.
+func WithRawQuotes(quotes string) EditorOption {
+	return func(e *Editor) {
+		e.initBuffer()
+		e.rawQuotes = quotes
+	}
+}
+
 // WithBracketPairs configures a set of bracket pairs that can be auto-completed when the left
 // half is entered.
 func WithBracketPairs(bracketPairs map[rune]rune) EditorOption {

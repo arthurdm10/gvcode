@@ -479,7 +479,12 @@ func (e *Editor) onTextInput(ke key.EditEvent) {
 
 	counterpart, isOpening := e.text.BracketsQuotes.GetCounterpart(r)
 
-	if counterpart > 0 && isOpening {
+	if counterpart > 0 && e.isAutoInserted(ke) {
+		// Only move over the closing half that was inserted with the opening one.
+		// A quote is its own closing half, so check this before pairing it.
+		e.text.MoveCaret(1, 1)
+		delete(e.autoInsertions, ke.Range.Start)
+	} else if counterpart > 0 && isOpening {
 		// Assume we will auto-insert by default.
 		shouldAutoInsert := true
 
@@ -490,7 +495,7 @@ func (e *Editor) onTextInput(ke key.EditEvent) {
 			}
 		} else {
 			// check both the previous and next char.
-			if e.isNearWordChar(ke.Range.Start, true) || e.isNearWordChar(ke.Range.Start, false) {
+			if e.isEscapedQuote(ke.Range.Start, r) || e.isNearWordChar(ke.Range.Start, true) || e.isNearWordChar(ke.Range.Start, false) {
 				shouldAutoInsert = false
 			}
 		}
@@ -507,19 +512,6 @@ func (e *Editor) onTextInput(ke key.EditEvent) {
 			e.autoInsertions[start] = counterpart
 		}
 
-	} else if counterpart > 0 {
-		// The input character is a bracket or a quote, but it is a closing part.
-		//
-		// check if we can just move the cursor to the next position
-		// if the input is a just inserted closing part.
-		nextRune, err := e.text.ReadRuneAt(ke.Range.Start)
-
-		if err == nil && nextRune == e.autoInsertions[ke.Range.Start] {
-			e.text.MoveCaret(1, 1)
-			delete(e.autoInsertions, ke.Range.Start)
-		} else {
-			e.replace(ke.Range.Start, ke.Range.End, ke.Text)
-		}
 	} else {
 		e.replace(ke.Range.Start, ke.Range.End, ke.Text)
 	}
@@ -536,6 +528,33 @@ func (e *Editor) onTextInput(ke key.EditEvent) {
 	finalStart, finalEnd := e.Selection()
 	e.snippetCtx.OnInsertAt(finalStart, finalEnd)
 
+}
+
+// isAutoInserted reports whether ke types the closing bracket or quote that the
+// editor inserted at the caret.
+func (e *Editor) isAutoInserted(ke key.EditEvent) bool {
+	inserted, ok := e.autoInsertions[ke.Range.Start]
+	if !ok || ke.Range.Start != ke.Range.End || ke.Text != string(inserted) {
+		return false
+	}
+	next, err := e.text.ReadRuneAt(ke.Range.Start)
+	return err == nil && next == inserted && !e.isEscapedQuote(ke.Range.Start, inserted)
+}
+
+// isEscapedQuote reports whether a backslash before runeOff makes r, typed there,
+// part of a quoted text.
+func (e *Editor) isEscapedQuote(runeOff int, r rune) bool {
+	if isQuote, _ := e.text.BracketsQuotes.ContainsQuote(r); !isQuote || strings.ContainsRune(e.rawQuotes, r) {
+		return false
+	}
+	escaped := false
+	for {
+		runeOff--
+		if prev, err := e.text.ReadRuneAt(runeOff); err != nil || prev != '\\' {
+			return escaped
+		}
+		escaped = !escaped
+	}
 }
 
 func (e *Editor) isNearWordChar(runeOff int, backward bool) bool {
